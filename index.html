@@ -1,0 +1,306 @@
+<!doctype html>
+<!--
+  totp-onefile (RFC 6238 / RFC 4226)
+  Copyright (c) 2026 moehakram (https://github.com/moehakram/totp-onefile)
+  SPDX-License-Identifier: MIT
+  Full license text: https://opensource.org/license/mit
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>totp-onefile</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#12161c);--card:light-dark(#fff,#1b212a);--fg:light-dark(#17202a,#e8ecf1);--dim:light-dark(#66717f,#98a3b1);--line:light-dark(#dde1e7,#2c3440);--ac:light-dark(#0b7a75,#4fd1c5);--err:light-dark(#b42318,#ff8a80)}
+.theme{display:inline-block;position:relative}
+.theme__input{position:absolute;opacity:0;pointer-events:none}
+.theme::after{content:"Dark"}
+.theme:has(:checked)::after{content:"Light"}
+.theme:has(:focus-visible){outline:2px solid var(--ac);outline-offset:2px}
+:root:has(.theme__input:checked){color-scheme:dark}
+@media (prefers-color-scheme:dark){
+:root:has(.theme__input:checked){color-scheme:light}
+.theme::after{content:"Light"}
+.theme:has(:checked)::after{content:"Dark"}
+}
+*{box-sizing:border-box}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+[hidden]{display:none!important}
+.page{margin:0 auto;max-width:30rem;padding:max(1rem,env(safe-area-inset-top)) 1rem max(2rem,env(safe-area-inset-bottom));background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+.header{display:flex;justify-content:space-between;align-items:center}
+.header__title{font-size:1.25rem;margin:0}
+.button,.field{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.65rem .8rem}
+.button{cursor:pointer}
+.field{width:100%}
+.field--area{font:16px/1.4 ui-monospace,monospace;min-height:8rem;resize:vertical}
+.countdown{position:sticky;top:0;height:4px;margin:1rem 0;background:var(--line);overflow:hidden}
+.countdown__fill{height:100%;background:var(--ac);transform-origin:left}
+.account{display:block;width:100%;text-align:left;margin-bottom:.5rem}
+.account__name{display:block;color:var(--dim);overflow-wrap:anywhere}
+.account__code{font-size:2.25rem;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.04em}
+.form{display:grid;gap:.5rem;margin:1.5rem 0}
+.url-list__summary{cursor:pointer;padding:.5rem 0}
+.url-list__actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+.url-list__hint{color:var(--dim);font-size:.875rem}
+.error{color:var(--err);white-space:pre-line;font-size:.875rem}
+.version{margin:1.5rem 0 0;text-align:center;color:var(--dim);font-size:.8rem}
+.toast{position:fixed;left:0;right:0;bottom:calc(1rem + env(safe-area-inset-bottom));width:fit-content;max-width:90%;margin:auto;padding:.6rem 1rem;border-radius:8px;background:var(--fg);color:var(--bg);pointer-events:none}
+.toast:empty{opacity:0}
+</style>
+</head>
+<body class="page">
+<header class="header"><h1 class="header__title">totp-onefile</h1><div><button class="button" id="new" type="button" hidden>Start over</button> <label class="button theme"><input class="theme__input" type="checkbox" aria-label="Toggle theme"></label></div></header>
+<form class="form" id="unlock" hidden>
+  <input class="field" id="pass" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password" required>
+  <button class="button">Unlock</button>
+</form>
+<div id="app">
+<div class="countdown" id="bar" role="progressbar" aria-label="Time remaining"><div class="countdown__fill" id="fill"></div></div>
+<div id="list"></div>
+<div class="toast" id="msg" role="status"></div>
+
+<form class="form" id="form">
+  <input class="field" id="name" placeholder="Account name (optional)" aria-label="Account name" autocomplete="off">
+  <input class="field" id="secret" placeholder="Base32 secret" aria-label="Base32 secret" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+  <button class="button">Add account</button>
+</form>
+
+<details class="url-list">
+  <summary class="url-list__summary">otpauth:// URL list</summary>
+  <textarea class="field field--area" id="urls" aria-label="otpauth URLs, one per line" placeholder="otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div class="url-list__actions">
+    <button class="button" id="open" type="button">Load .txt</button>
+    <input id="file" type="file" accept=".txt,text/plain" hidden>
+    <button class="button" id="save" type="button">Save .txt</button>
+  </div>
+  <form class="form" id="seal">
+    <input class="field" id="new1" type="password" placeholder="New password (min. 8 characters)" aria-label="New password" autocomplete="new-password" minlength="8" required>
+    <input class="field" id="new2" type="password" placeholder="Repeat password" aria-label="Repeat password" autocomplete="new-password" required>
+    <button class="button">Save encrypted HTML</button>
+  </form>
+  <p class="url-list__hint">Save encrypted HTML creates a copy that holds your accounts. After any change, save it again. The .txt file contains unencrypted secrets.</p>
+</details>
+</div>
+<div class="error" id="err" role="alert"></div>
+<footer class="version" id="version"></footer>
+<script id="vault" type="application/json">null</script>
+
+<script>
+const $ = id => document.getElementById(id);
+const VERSION = '1.0.0'; // bump on each release (SemVer)
+let accounts = [], step = -1, dirty = false;
+const pristine = document.documentElement.cloneNode(true); // untouched copy used for saving
+
+// RFC 4648 Base32
+function base32(text) {
+  const s = text.replace(/[\s-]/g, '').toUpperCase().replace(/=+$/, '');
+  if (!s || /[^A-Z2-7]/.test(s) || [1, 3, 6].includes(s.length % 8))
+    throw new Error('Invalid Base32 secret');
+  const out = [];
+  let buf = 0, bits = 0;
+  for (const c of s) {
+    buf = ((buf << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c)) & 0xfff;
+    bits += 5;
+    if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 255); }
+  }
+  return new Uint8Array(out);
+}
+
+// RFC 4226 HOTP
+async function hotp(bytes, counter) {
+  const key = await crypto.subtle.importKey('raw', bytes, {name: 'HMAC', hash: 'SHA-1'}, false, ['sign']);
+  const msg = new DataView(new ArrayBuffer(8));
+  msg.setBigUint64(0, BigInt(counter));
+  const h = new DataView(await crypto.subtle.sign('HMAC', key, msg.buffer));
+  const offset = h.getUint8(19) & 15;
+  const num = h.getUint32(offset) & 0x7fffffff;
+  return String(num % 1e6).padStart(6, '0');
+}
+
+function parseUrl(line) {
+  const m = line.match(/^otpauth:\/\/totp\/([^?#]*)\?([^#]*)/i);
+  if (!m) throw new Error('Not an otpauth://totp/ URL');
+  const q = new URLSearchParams(m[2]);
+  if ((q.get('algorithm') || 'SHA1').toUpperCase() !== 'SHA1' ||
+      (q.get('digits') || '6') !== '6' || (q.get('period') || '30') !== '30')
+    throw new Error('Only SHA1, 6 digits, 30 seconds are supported');
+  let name = decodeURIComponent(m[1]);
+  const issuer = q.get('issuer');
+  if (issuer && !name.includes(':')) name = name ? issuer + ': ' + name : issuer;
+  return {name: name || 'Unnamed', key: base32(q.get('secret') || '')};
+}
+
+function load() {
+  const errors = [];
+  accounts = [];
+  $('list').textContent = '';
+  $('urls').value.split('\n').forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line) return;
+    try {
+      const a = parseUrl(line);
+      const button = document.createElement('button');
+      const label = document.createElement('span');
+      a.el = document.createElement('b');
+      button.type = 'button';
+      button.className = 'button account';
+      label.className = 'account__name';
+      a.el.className = 'account__code';
+      label.textContent = a.name;
+      a.el.textContent = '––– –––';
+      button.append(label, a.el);
+      button.onclick = () => a.code && copy(a.code);
+      $('list').append(button);
+      accounts.push(a);
+    } catch (e) {
+      errors.push('Line ' + (i + 1) + ': ' + e.message);
+    }
+  });
+  if (!accounts.length) $('list').textContent = 'No accounts yet. Add a secret or load a .txt file.';
+  $('err').textContent = errors.join('\n');
+  step = -1;
+}
+
+async function update(now) {
+  for (const a of accounts) {
+    try {
+      const code = await hotp(a.key, now);
+      if (now !== step) return;
+      a.code = code;
+      a.el.textContent = code.slice(0, 3) + ' ' + code.slice(3);
+    } catch {
+      $('err').textContent = 'Web Crypto failed. Open via HTTPS, localhost, or another browser.';
+    }
+  }
+}
+
+function tick() {
+  const t = Date.now() / 30000;
+  const now = Math.floor(t);
+  if (now !== step) { step = now; update(now); }
+  $('fill').style.transform = 'scaleX(' + (1 - (t - now)) + ')';
+  requestAnimationFrame(tick);
+}
+
+let timer;
+function say(text) {
+  $('msg').textContent = text;
+  clearTimeout(timer);
+  timer = setTimeout(() => $('msg').textContent = '', 1500);
+}
+
+async function copy(code) {
+  try {
+    await navigator.clipboard.writeText(code);
+  } catch {
+    const t = document.createElement('textarea');
+    t.value = code;
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    if (!ok) return say('Copy failed');
+  }
+  say('Code copied');
+}
+
+$('form').onsubmit = e => {
+  e.preventDefault();
+  try {
+    base32($('secret').value);
+  } catch (error) {
+    $('err').textContent = error.message;
+    return;
+  }
+  const secret = $('secret').value.replace(/[\s-]|=+\s*$/g, '').toUpperCase();
+  const name = $('name').value.trim() || 'Account ' + (accounts.length + 1);
+  const url = 'otpauth://totp/' + encodeURIComponent(name) + '?secret=' + secret;
+  $('urls').value = ($('urls').value.trim() + '\n' + url).trim();
+  dirty = true;
+  e.target.reset();
+  load();
+};
+$('urls').oninput = () => { dirty = true; load(); };
+$('open').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (dirty && !confirm('Replace the unsaved list?')) { e.target.value = ''; return; }
+  $('urls').value = await file.text();
+  e.target.value = '';
+  dirty = false;
+  load();
+};
+function download(text, name, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type}));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('save').onclick = () => {
+  download($('urls').value, 'otpauth.txt', 'text/plain');
+  dirty = false;
+};
+onbeforeunload = e => { if (dirty) e.preventDefault(); };
+
+// Encrypted vault: PBKDF2-SHA-256 + AES-256-GCM
+const toB64 = u => btoa(Array.from(u, c => String.fromCharCode(c)).join(''));
+const fromB64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+async function derive(password, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000},
+    base, {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+}
+const vault = JSON.parse($('vault').textContent);
+$('version').textContent = 'v' + VERSION + (vault?.saved ? ' · saved ' + vault.saved : '');
+if (vault) { $('unlock').hidden = false; $('app').hidden = true; $('new').hidden = false; }
+$('new').onclick = () => {
+  if (!confirm('Start a new empty list? Your saved file stays unchanged.')) return;
+  $('urls').value = '';
+  $('unlock').reset();
+  $('unlock').hidden = true;
+  $('app').hidden = false;
+  dirty = false;
+  load();
+};
+
+$('unlock').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const key = await derive($('pass').value, fromB64(vault.salt));
+    const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv: fromB64(vault.iv)}, key, fromB64(vault.data));
+    $('urls').value = new TextDecoder().decode(plain);
+    e.target.reset();
+    $('unlock').hidden = true;
+    $('app').hidden = false;
+    load();
+  } catch {
+    $('err').textContent = 'Wrong password or damaged data';
+  }
+};
+
+$('seal').onsubmit = async e => {
+  e.preventDefault();
+  if ($('new1').value !== $('new2').value) return say('Passwords do not match');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await derive($('new1').value, salt);
+  const data = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, new TextEncoder().encode($('urls').value));
+  const copy = pristine.cloneNode(true);
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const saved = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  copy.querySelector('#vault').textContent =
+    JSON.stringify({saved, salt: toB64(salt), iv: toB64(iv), data: toB64(new Uint8Array(data))});
+  const notes = [...document.childNodes].filter(n => n.nodeType === 8).map(n => '<!--' + n.data + '-->\n').join('');
+  download('<!doctype html>\n' + notes + copy.outerHTML, `totp-onefile-vault-${saved.replace(/[-:]/g, '').replace(' ', '-')}.html`, 'text/html');
+  e.target.reset();
+  dirty = false;
+};
+
+load();
+tick();
+</script>
+</body>
+</html>
